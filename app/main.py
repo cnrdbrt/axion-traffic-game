@@ -18,7 +18,9 @@ from .wallet import InsufficientFunds
 DB_PATH=os.getenv("AXION_TRAFFIC_DB","/tmp/axion-traffic.db")
 ADMIN_TOKEN=os.getenv("AXION_TRAFFIC_ADMIN_TOKEN","")
 ENV=os.getenv("AXION_TRAFFIC_ENV","development")
-DEMO=os.getenv("AXION_TRAFFIC_DEMO","true").lower() in {"1","true","yes"}
+DEMO=os.getenv("AXION_TRAFFIC_DEMO","false" if ENV=="production" else "true").lower() in {"1","true","yes"}
+if ENV=="production" and DEMO:
+    raise RuntimeError("AXION_TRAFFIC_DEMO must be false in production")
 STALE=int(os.getenv("AXION_TRAFFIC_STALE_SECONDS","12"))
 WEB=Path(__file__).resolve().parent.parent/"web"
 store=Store(DB_PATH)
@@ -30,7 +32,7 @@ def nowiso(): return iso(utc_now())
 def audit(actor,action,entity,data): store.audit(actor,action,entity,data)
 
 def seed():
-    if store.list_cameras(): return
+    if not DEMO or store.list_cameras(): return
     c={"id":new_id(),"name":"Demo traffic feed","url":"simulation://traffic","url_type":"simulation","enabled":True,"line":{"x1":.12,"y1":.62,"x2":.88,"y2":.62},"created_at":nowiso()}
     store.add_camera(c); audit("system","camera.seeded",c["id"],{"mode":"simulation"})
 
@@ -42,6 +44,8 @@ def open_round(camera_id,threshold,betting_seconds,duration_seconds,under,over):
     if store.current_round(): raise GameError("there is already an open round")
     rid=new_id(); now=utc_now(); closes=now+timedelta(seconds=betting_seconds)
     with store.transaction() as db:
+        active=db.execute("SELECT id FROM rounds WHERE state IN ('betting_open','live','settling') LIMIT 1").fetchone()
+        if active: raise GameError("there is already an open round")
         db.execute("""INSERT INTO rounds(id,camera_id,state,threshold,betting_seconds,duration_seconds,odds_over,odds_under,betting_opened_at,betting_closes_at,created_at)
         VALUES(?,?,'betting_open',?,?,?,?,?,?,?,?)""",(rid,camera_id,threshold,betting_seconds,duration_seconds,over,under,iso(now),iso(closes),iso(now)))
     audit("admin","round.opened",rid,{"cameraId":camera_id,"threshold":threshold,"bettingSeconds":betting_seconds,"durationSeconds":duration_seconds,"oddsUnder":under,"oddsOver":over})
@@ -215,15 +219,21 @@ async def healthz():return {"status":"ok","detector":detector.snapshot()["status
 async def state(playerId:str="demo-player"):
     r=store.current_round()
     if r:r=store.round(r["id"])
-    p=store.player(playerId);cams=store.list_cameras()
+    p=store.player(playerId);cams=store.list_cameras();recent=store.list_rounds(20)
+    last=next((x for x in recent if x["state"] in ("settled","void")),None)
+    selected=store.camera(r["camera_id"]) if r else None
+    safe_camera={"id":selected["id"],"name":selected["name"],"line":selected["line"]} if selected else None
     return {"serverTime":nowiso(),"player":{"id":p["id"],"label":p["label"],"balance":p["balance"],"currency":p["currency"]},
-      "round":payload(r),"camera":store.camera(r["camera_id"]) if r else None,
-      "cameras":[{"id":c["id"],"name":c["name"],"enabled":c["enabled"],"urlType":c["url_type"],"lastError":c["last_error"]} for c in cams],
-      "detector":detector.snapshot(),"recentRounds":store.list_rounds(8),"demo":DEMO}
+      "round":payload(r),"camera":safe_camera,
+      "cameras":[{"id":c["id"],"name":c["name"],"enabled":c["enabled"],"urlType":c["url_type"],"line":c["line"],
+                  "attribution":c.get("attribution",""),"source":c.get("source",""),"lastError":c["last_error"]} for c in cams],
+      "detector":detector.snapshot(),"recentRounds":recent,
+      "lastResult":store.round(last["id"]) if last else None,"demo":DEMO}
 @app.get("/api/preview.mjpg")
 async def preview():return StreamingResponse(detector.mjpeg(),media_type="multipart/x-mixed-replace; boundary=frame")
 @app.post("/api/bets")
 async def bet(body:BetIn):
+    if not DEMO: raise HTTPException(503,"real RGS wallet adapter is not configured; demo betting is disabled")
     try:return {"status":"ok","bet":place_bet(body.roundId,body.playerId,body.side,body.stake,body.betId),"player":store.player(body.playerId)}
     except InsufficientFunds:raise HTTPException(409,"insufficient funds")
     except (GameError,KeyError) as exc:raise HTTPException(409,str(exc))
@@ -250,11 +260,17 @@ async def add_camera(body:CameraIn,_:str=Depends(admin)):
 @app.post("/api/admin/cameras/{camera_id}/enable")
 async def enable_camera(camera_id:str, body:CameraUpdate, _:str=Depends(admin)):
     values={}
+    current=store.camera(camera_id)
+    if not current: raise HTTPException(404,"camera not found")
+    if body.enabled is True:
+        if current["url"]=="simulation://traffic":
+            if ENV=="production" or not DEMO: raise HTTPException(422,"simulation feeds are disabled outside demo mode")
+        else:
+            validate_public_stream_url(current["url"])
     if body.enabled is not None: values["enabled"]=body.enabled
     if body.line is not None: values["line"]=validate_line(body.line)
     if not values: raise HTTPException(422,"no camera settings supplied")
     camera=store.update_camera(camera_id,values)
-    if not camera: raise HTTPException(404,"camera not found")
     audit("admin","camera.updated",camera_id,{"enabled":camera["enabled"],"line":camera["line"]})
     return camera
 
