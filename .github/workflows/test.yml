@@ -24,6 +24,7 @@ jobs:
       - name: Compile Python
         run: python -m compileall -q app tests
       - name: Test rules, storage, wallet and feed filtering
-        run: pytest -q
+        run: PYTHONPATH=. pytest -q
       - name: Check frontend JavaScript syntax
+        if: always()
         run: node --check web/app.js
