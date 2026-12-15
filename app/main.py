@@ -25,7 +25,7 @@ def audit(actor,action,entity,data): store.audit(actor,action,entity,data)
 def public_round(row):
     if row is None:return None
     bets=row.get("bets",[])
-    return {"id":row["id"],"state":row["state"],"threshold":row["threshold"],"bettingClosesAt":row["betting_closes_at"],"startedAt":row.get("started_at"),"endsAt":row.get("ends_at"),"count":row.get("count",0),"result":row.get("result",""),"voidReason":row.get("void_reason",""),"oddsOver":row["odds_over"],"oddsUnder":row["odds_under"],"betsCount":len(bets),"pool":sum(b["stake"] for b in bets)}
+    return {"id":row["id"],"state":row["state"],"threshold":row["threshold"],"bettingClosesAt":row["betting_closes_at"],"startedAt":row.get("started_at"),"endsAt":row.get("ends_at"),"count":row.get("count",0),"result":row.get("result",""),"voidReason":row.get("void_reason",""),"oddsOver":row["odds_over"],"oddsUnder":row["odds_under"],"betsCount":len(bets),"pool":sum(b["stake"] for b in bets),"bets":bets}
 
 def start_detector(round_id,camera):
     global detector_round_id
