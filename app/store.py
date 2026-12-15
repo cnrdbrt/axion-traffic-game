@@ -33,6 +33,7 @@ class Store:
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE,
                 url_type TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
                 line_json TEXT NOT NULL, last_error TEXT NOT NULL DEFAULT '',
+                attribution TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS rounds (
@@ -64,6 +65,12 @@ class Store:
                 data_json TEXT NOT NULL
             );
             """)
+            # Upgrade databases created by earlier prototype commits.
+            camera_columns = {row[1] for row in self.db.execute("PRAGMA table_info(cameras)").fetchall()}
+            if "attribution" not in camera_columns:
+                self.db.execute("ALTER TABLE cameras ADD COLUMN attribution TEXT NOT NULL DEFAULT ''")
+            if "source" not in camera_columns:
+                self.db.execute("ALTER TABLE cameras ADD COLUMN source TEXT NOT NULL DEFAULT ''")
         self.ensure_player(
             os.getenv("AXION_TRAFFIC_DEMO_PLAYER", "demo-player"),
             "Demo Player",
@@ -121,10 +128,11 @@ class Store:
     def add_camera(self, item: dict[str, Any]) -> dict[str, Any]:
         with self.transaction() as db:
             db.execute(
-                """INSERT INTO cameras(id,name,url,url_type,enabled,line_json,created_at)
-                   VALUES(?,?,?,?,?,?,?)""",
+                """INSERT INTO cameras(id,name,url,url_type,enabled,line_json,created_at,attribution,source)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
                 (item["id"], item["name"], item["url"], item["url_type"],
-                 int(item.get("enabled", True)), json.dumps(item["line"]), item["created_at"]),
+                 int(item.get("enabled", True)), json.dumps(item["line"]), item["created_at"],
+                 item.get("attribution", ""), item.get("source", "")),
             )
         return self.camera(item["id"]) or item
 
@@ -135,9 +143,10 @@ class Store:
         current.update(values)
         with self.transaction() as db:
             db.execute(
-                "UPDATE cameras SET name=?,url=?,url_type=?,enabled=?,line_json=?,last_error=? WHERE id=?",
+                "UPDATE cameras SET name=?,url=?,url_type=?,enabled=?,line_json=?,last_error=?,attribution=?,source=? WHERE id=?",
                 (current["name"], current["url"], current["url_type"], int(current["enabled"]),
-                 json.dumps(current["line"]), current.get("last_error", ""), camera_id),
+                 json.dumps(current["line"]), current.get("last_error", ""),
+                 current.get("attribution", ""), current.get("source", ""), camera_id),
             )
         return self.camera(camera_id)
 

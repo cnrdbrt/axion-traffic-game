@@ -19,6 +19,8 @@ def importable_feeds(limit: int = 80) -> list[dict[str, Any]]:
             continue
         url = str(props.get("url") or "").strip()
         url_type = str(props.get("url_type") or "").lower()
+        if props.get("status") != "active":
+            continue
         if not url.startswith(("http://", "https://")) or url_type not in {"hls", "mjpeg", "mp4"}:
             continue
         if url in seen:
@@ -29,7 +31,8 @@ def importable_feeds(limit: int = 80) -> list[dict[str, Any]]:
             "name": str(props.get("name") or props.get("display_name") or "Traffic camera")[:160],
             "url": url,
             "urlType": url_type,
-            "source": "Live Environment Streams",
+            "source": str(props.get("source_family") or "Live Environment Streams")[:100],
+            "attribution": str(props.get("attribution") or "")[:240],
             "resolution": props.get("resolution"),
         })
         if len(out) >= max(1, min(limit, 250)):

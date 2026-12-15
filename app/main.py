@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio,hmac,json,os,sqlite3,time,uuid
+import asyncio,hmac,ipaddress,json,logging,math,os,socket,sqlite3,time,uuid
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -24,6 +24,7 @@ WEB=Path(__file__).resolve().parent.parent/"web"
 store=Store(DB_PATH)
 detector=TrafficDetector(os.getenv("AXION_TRAFFIC_YOLO_MODEL","yolo11n.pt"),float(os.getenv("AXION_TRAFFIC_CONFIDENCE","0.35")),int(os.getenv("AXION_TRAFFIC_FRAME_WIDTH","960")),os.getenv("AXION_TRAFFIC_DETECTOR_DEVICE") or None)
 round_lock=asyncio.Lock()
+logger=logging.getLogger("axion.traffic")
 
 def nowiso(): return iso(utc_now())
 def audit(actor,action,entity,data): store.audit(actor,action,entity,data)
@@ -124,9 +125,13 @@ async def run_scheduler():
                         else:settle(r,None,"camera_feed_stale_or_unavailable")
                         detector.stop()
                 if not store.current_round() and DEMO:
+                    with store.lock:
+                        finished=store.db.execute("SELECT settled_at FROM rounds WHERE state IN ('settled','void') ORDER BY settled_at DESC LIMIT 1").fetchone()
+                    ready=finished is None or not finished["settled_at"] or (utc_now()-parse_time(finished["settled_at"])).total_seconds()>=5
                     cams=[c for c in store.list_cameras() if c["enabled"]]
-                    if cams:open_round(cams[0]["id"],10.5,15,30,2.25,3.60)
-        except Exception:pass
+                    if ready and cams:open_round(cams[0]["id"],10.5,15,30,2.25,3.60)
+        except Exception:
+            logger.exception("traffic round scheduler failed")
         await asyncio.sleep(.5)
 
 @asynccontextmanager
@@ -163,10 +168,37 @@ class CameraIn(BaseModel):
     urlType:str|None=None
     enabled:bool=True
     line:dict[str,float]=Field(default_factory=lambda:{"x1":.1,"y1":.62,"x2":.9,"y2":.62})
+    attribution:str=""
 
 class CameraUpdate(BaseModel):
     enabled:bool|None=None
     line:dict[str,float]|None=None
+
+def validate_line(line:dict[str,float])->dict[str,float]:
+    keys=("x1","y1","x2","y2")
+    if set(line)!=set(keys):raise HTTPException(422,"line requires x1, y1, x2 and y2")
+    values={key:float(line[key]) for key in keys}
+    if not all(math.isfinite(v) and 0<=v<=1 for v in values.values()):raise HTTPException(422,"line coordinates must be finite values from 0 to 1")
+    if abs(values["x2"]-values["x1"])+abs(values["y2"]-values["y1"])<.05:raise HTTPException(422,"counting line is too short")
+    return values
+
+def validate_public_stream_url(raw:str):
+    parsed=urlparse(raw)
+    if parsed.scheme not in {"http","https"} or not parsed.hostname or parsed.username or parsed.password:
+        raise HTTPException(422,"camera URL must be a public HTTP(S) URL")
+    host=parsed.hostname
+    try:
+        address=ipaddress.ip_address(host)
+        if not address.is_global:raise HTTPException(422,"private, loopback and reserved camera addresses are blocked")
+    except ValueError:
+        if host.lower() in {"localhost","localhost.localdomain"}:raise HTTPException(422,"localhost camera URLs are blocked")
+        try:
+            resolved={ipaddress.ip_address(item[4][0]) for item in socket.getaddrinfo(host,parsed.port or (443 if parsed.scheme=="https" else 80),type=socket.SOCK_STREAM)}
+        except OSError:
+            raise HTTPException(422,"camera hostname did not resolve")
+        if not resolved or any(not item.is_global for item in resolved):
+            raise HTTPException(422,"camera hostname resolves to a private or reserved address")
+    return parsed
 
 async def admin(x_admin_token:str|None=Header(default=None,alias="X-Admin-Token")):
     if not ADMIN_TOKEN:
@@ -204,10 +236,14 @@ async def get_round(round_id:str):
 async def cameras(_:str=Depends(admin)):return {"cameras":store.list_cameras()}
 @app.post("/api/admin/cameras")
 async def add_camera(body:CameraIn,_:str=Depends(admin)):
-    u=urlparse(body.url)
-    if not ((u.scheme in {"http","https"} and u.hostname) or body.url=="simulation://traffic"):raise HTTPException(422,"camera URL must be HTTP(S) or simulation://traffic")
-    kind="simulation" if body.url.startswith("simulation://") else normalize_url_type(body.url,body.urlType)
-    c={"id":new_id(),"name":body.name,"url":body.url,"url_type":kind,"enabled":body.enabled,"line":body.line,"created_at":nowiso()}
+    if body.url=="simulation://traffic":
+        if ENV=="production" or not DEMO:raise HTTPException(422,"simulation feeds are disabled outside demo mode")
+        kind="simulation"
+    else:
+        validate_public_stream_url(body.url)
+        kind=normalize_url_type(body.url,body.urlType)
+    line=validate_line(body.line)
+    c={"id":new_id(),"name":body.name,"url":body.url,"url_type":kind,"enabled":body.enabled,"line":line,"attribution":body.attribution[:240],"source":"manual","created_at":nowiso()}
     try:out=store.add_camera(c)
     except sqlite3.IntegrityError:raise HTTPException(409,"camera URL already exists")
     audit("admin","camera.created",c["id"],{"name":body.name,"urlType":kind});return out
@@ -215,7 +251,7 @@ async def add_camera(body:CameraIn,_:str=Depends(admin)):
 async def enable_camera(camera_id:str, body:CameraUpdate, _:str=Depends(admin)):
     values={}
     if body.enabled is not None: values["enabled"]=body.enabled
-    if body.line is not None: values["line"]=body.line
+    if body.line is not None: values["line"]=validate_line(body.line)
     if not values: raise HTTPException(422,"no camera settings supplied")
     camera=store.update_camera(camera_id,values)
     if not camera: raise HTTPException(404,"camera not found")
@@ -228,7 +264,7 @@ async def import_feeds(limit:int=80,_:str=Depends(admin)):
     except Exception as exc:raise HTTPException(502,"feed catalogue import failed: "+str(exc)[:240])
     added=skipped=0
     for item in items:
-        c={"id":new_id(),"name":item["name"],"url":item["url"],"url_type":item["urlType"],"enabled":False,"line":{"x1":.1,"y1":.62,"x2":.9,"y2":.62},"created_at":nowiso()}
+        c={"id":new_id(),"name":item["name"],"url":item["url"],"url_type":item["urlType"],"enabled":False,"line":{"x1":.1,"y1":.62,"x2":.9,"y2":.62},"attribution":item.get("attribution",""),"source":item.get("source","Live Environment Streams"),"created_at":nowiso()}
         try:store.add_camera(c);added+=1
         except sqlite3.IntegrityError:skipped+=1
     audit("admin","feeds.imported","catalogue",{"seen":len(items),"added":added,"skipped":skipped})
