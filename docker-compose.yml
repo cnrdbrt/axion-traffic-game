@@ -1,0 +1,22 @@
+services:
+  traffic-game:
+    build: .
+    container_name: axion-traffic-game
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      AXION_TRAFFIC_DB: /data/traffic.db
+    ports:
+      - "127.0.0.1:8092:8000"
+    volumes:
+      - traffic-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+volumes:
+  traffic-data:
