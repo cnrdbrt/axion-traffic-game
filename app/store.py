@@ -70,6 +70,12 @@ class Store:
             os.getenv("AXION_TRAFFIC_CURRENCY", "EUR"),
             int(os.getenv("AXION_TRAFFIC_STARTING_BALANCE", "100000")),
         )
+        if not self.list_cameras():
+            with self.transaction() as db:
+                db.execute(
+                    "INSERT OR IGNORE INTO cameras(id,name,url,url_type,enabled,line_json,created_at) VALUES(?,?,?,?,?,?,datetime('now'))",
+                    ("demo-traffic-camera", "Traffic Demo · Simulación", "simulation://traffic", "simulation", 1, '{"x1":0.1,"y1":0.62,"x2":0.9,"y2":0.62}'),
+                )
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
