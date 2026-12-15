@@ -82,7 +82,9 @@ class TrafficDetector:
             return self.latest_jpeg
 
     def mjpeg(self):
-        while not self.stop_event.is_set():
+        # Keep the browser's MJPEG connection alive across betting rounds.
+        # Detector workers stop between rounds, but the preview URL remains mounted.
+        while True:
             frame = self.jpeg()
             if frame:
                 yield b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(frame)).encode() + b"\r\n\r\n" + frame + b"\r\n"

@@ -13,6 +13,7 @@ function render(data){state.round=data.round;state.player=data.player;const r=da
 async function refresh(){try{render(await api("/api/state?playerId="+encodeURIComponent(state.playerId)));}catch(e){toast("Conexión: "+e.message);}}
 async function place(side){if(!state.round||state.busy)return;state.busy=true;$("under-button").disabled=$("over-button").disabled=true;try{await api("/api/bets",{method:"POST",body:JSON.stringify({roundId:state.round.id,playerId:state.playerId,side:side,stake:state.stake,betId:randId()})});toast("Apuesta "+side.toUpperCase()+" aceptada");}catch(e){toast(e.message);}finally{state.busy=false;await refresh();}}
 function adminPanel(open){$("admin-panel").classList.toggle("hidden",!open);}
+function adminHeaders(){const token=$("admin-token-input").value.trim();return token?{"X-Admin-Token":token}:{};}
 $("under-button").addEventListener("click",()=>place("under"));$("over-button").addEventListener("click",()=>place("over"));
 $("stake-minus").addEventListener("click",()=>{state.stake=Math.max(100,state.stake-100);$("stake-display").textContent=money(state.stake,state.player?.currency);});
 $("stake-plus").addEventListener("click",()=>{state.stake=Math.min(100000,state.stake+100);$("stake-display").textContent=money(state.stake,state.player?.currency);});
@@ -21,6 +22,17 @@ $("results-button").addEventListener("click",()=>state.round?showResult(state.ro
 $("history-button").addEventListener("click",async()=>{try{const d=await api("/api/state");toast("Últimas rondas: "+d.recentRounds.length);}catch(e){toast(e.message);}});
 $("stats-button").addEventListener("click",()=>toast("Conteo detectado: "+$("vehicle-count").textContent));
 $("result-close").addEventListener("click",()=>$("result-panel").classList.add("hidden"));$("sound-toggle").addEventListener("click",()=>toast("El sonido está desactivado"));
-$("open-round-button").addEventListener("click",async()=>{try{const body={cameraId:$("camera-select").value,threshold:Number($("threshold-input").value),oddsUnder:Number($("under-input").value),oddsOver:Number($("over-input").value),bettingSeconds:Number($("bet-time-input").value),durationSeconds:Number($("duration-input").value)};await api("/api/admin/rounds",{method:"POST",body:JSON.stringify(body)});$("admin-status").textContent="Nueva ronda abierta";toast("Ronda creada");adminPanel(false);await refresh();}catch(e){toast(e.message);}});
-$("import-feeds-button").addEventListener("click",async()=>{const token=prompt("Admin token (deja vacío en desarrollo local):")??"";try{const d=await api("/api/admin/feeds/import?limit=80",{method:"POST",headers:{"X-Admin-Token":token}});$("admin-status").textContent=d.added+" feeds nuevos · "+d.skipped+" duplicados";toast("Importados "+d.added+" feeds; quedan desactivados");const s=await api("/api/state");$("camera-select").innerHTML=(s.cameras||[]).map(c=>'<option value="'+c.id+'">'+esc(c.name)+(c.enabled?"":" · desactivada")+"</option>").join("");}catch(e){toast(e.message);}});
+$("open-round-button").addEventListener("click",async()=>{try{const body={cameraId:$("camera-select").value,threshold:Number($("threshold-input").value),oddsUnder:Number($("under-input").value),oddsOver:Number($("over-input").value),bettingSeconds:Number($("bet-time-input").value),durationSeconds:Number($("duration-input").value)};await api("/api/admin/rounds",{method:"POST",headers:adminHeaders(),body:JSON.stringify(body)});$("admin-status").textContent="Nueva ronda abierta";toast("Ronda creada");adminPanel(false);await refresh();}catch(e){toast(e.message);}});
+$("import-feeds-button").addEventListener("click",async()=>{try{const d=await api("/api/admin/feeds/import?limit=80",{method:"POST",headers:adminHeaders()});$("admin-status").textContent=d.added+" feeds nuevos · "+d.skipped+" duplicados";toast("Importados "+d.added+" feeds; quedan desactivados");const s=await api("/api/state");$("camera-select").innerHTML=(s.cameras||[]).map(c=>'<option value="'+c.id+'">'+esc(c.name)+(c.enabled?"":" · desactivada")+"</option>").join("");}catch(e){toast(e.message);}});
 refresh();setInterval(refresh,1000);
+
+$("enable-camera-button").addEventListener("click",async()=>{
+  const cameraId=$("camera-select").value;
+  if(!cameraId){toast("Selecciona una cámara");return;}
+  try{
+    await api("/api/admin/cameras/"+encodeURIComponent(cameraId)+"/enable",{method:"POST",headers:adminHeaders(),body:JSON.stringify({enabled:true})});
+    $("admin-status").textContent="Feed habilitado; la línea por defecto se puede ajustar en configuración";
+    toast("Feed habilitado");
+    await refresh();
+  }catch(e){toast(e.message);}
+});

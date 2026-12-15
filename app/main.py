@@ -164,6 +164,10 @@ class CameraIn(BaseModel):
     enabled:bool=True
     line:dict[str,float]=Field(default_factory=lambda:{"x1":.1,"y1":.62,"x2":.9,"y2":.62})
 
+class CameraUpdate(BaseModel):
+    enabled:bool|None=None
+    line:dict[str,float]|None=None
+
 async def admin(x_admin_token:str|None=Header(default=None,alias="X-Admin-Token")):
     if not ADMIN_TOKEN:
         if ENV=="production":raise HTTPException(503,"admin token is not configured")
@@ -207,6 +211,17 @@ async def add_camera(body:CameraIn,_:str=Depends(admin)):
     try:out=store.add_camera(c)
     except sqlite3.IntegrityError:raise HTTPException(409,"camera URL already exists")
     audit("admin","camera.created",c["id"],{"name":body.name,"urlType":kind});return out
+@app.post("/api/admin/cameras/{camera_id}/enable")
+async def enable_camera(camera_id:str, body:CameraUpdate, _:str=Depends(admin)):
+    values={}
+    if body.enabled is not None: values["enabled"]=body.enabled
+    if body.line is not None: values["line"]=body.line
+    if not values: raise HTTPException(422,"no camera settings supplied")
+    camera=store.update_camera(camera_id,values)
+    if not camera: raise HTTPException(404,"camera not found")
+    audit("admin","camera.updated",camera_id,{"enabled":camera["enabled"],"line":camera["line"]})
+    return camera
+
 @app.post("/api/admin/feeds/import")
 async def import_feeds(limit:int=80,_:str=Depends(admin)):
     try:items=await asyncio.to_thread(importable_feeds,limit)
